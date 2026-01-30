@@ -1,0 +1,132 @@
+# Copyright 2021 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# 总结：当你运行 skaffold run 时发生了什么？
+# 扫描：Skaffold 扫描 src/ 下的所有文件夹。
+# 构建：调用 Docker 引擎，同时为 11 个微服务并行构建镜像。
+# 打标：根据你最新的 Git 提交 ID 给镜像打上类似 v1.2.3-hash 的标签。
+# 渲染：读取 kubernetes-manifests 里的 YAML，把里面占位符镜像名替换成刚刚生成的真实镜像名。
+# 部署：把处理好的 YAML 一股脑发给你的本地 K3s 集群。
+# 监控：如果是 dev 模式，它会一直盯着文件夹，你一保存代码，它就重复上述步骤。
+
+apiVersion: skaffold/v3
+kind: Config
+metadata:
+  name: app  # 给这个配置起名叫 app
+build:
+  platforms: ["linux/amd64", "linux/arm64"]   # 支持多种 CPU 架构（Intel/AMD 和 苹果 M1/M2）
+  artifacts:
+  # image tags are relative; to specify an image repo (e.g. GCR), you
+  # must provide a "default repo" using one of the methods described
+  # here:
+  # https://skaffold.dev/docs/concepts/#image-repository-handling
+  # 下面列出了 11 个微服务，每个 image 代表镜像名，context 代表源代码所在的文件夹
+  - image: emailservice
+    context: src/emailservice
+  - image: productcatalogservice
+    context: src/productcatalogservice
+  - image: recommendationservice
+    context: src/recommendationservice
+  - image: shoppingassistantservice
+    context: src/shoppingassistantservice
+  - image: shippingservice
+    context: src/shippingservice
+  - image: checkoutservice
+    context: src/checkoutservice
+  - image: paymentservice
+    context: src/paymentservice
+  - image: currencyservice
+    context: src/currencyservice
+  - image: cartservice
+    context: src/cartservice/src
+    docker:
+      dockerfile: Dockerfile
+  - image: frontend
+    context: src/frontend
+  - image: adservice
+    context: src/adservice
+  tagPolicy:
+    gitCommit: {}   # 镜像标签策略：使用 Git 的 commit 哈希值作为版本号（非常专业的做法）
+  local:
+    useDockerCLI: true  # 使用本地的 Docker CLI 来构建镜像
+    useBuildkit: true  # 启用 Docker BuildKit 来加速构建
+manifests:
+  kustomize:
+    paths:
+    - kubernetes-manifests  # 告诉 Skaffold 用 Kustomize 方式去读这个文件夹里的 YAML 文件
+deploy:
+  kubectl: {}   # 使用 kubectl 来部署应用
+# "gcb" profile allows building and pushing the images
+# on Google Container Builder without requiring docker
+# installed on the developer machine. However, note that
+# since GCB does not cache the builds, each build will
+# start from scratch and therefore take a long time.
+#
+# This is not used by default. To use it, run:
+#     skaffold run -p gcb
+# Profile 允许你根据不同的运行场景“覆盖”掉上面的默认配置。
+# gcb (Google Cloud Build): 当你运行 skaffold run -p gcb 时触发。它不在你本地电脑构建，而是把代码传给 Google 的云端服务器去构建，并分配了强悍的 32 核 CPU 机器。
+profiles:
+- name: gcb
+  build:
+    googleCloudBuild:
+      diskSizeGb: 300
+      machineType: N1_HIGHCPU_32
+      timeout: 4000s
+# "debug" profile replaces the default Dockerfile in cartservice with Dockerfile.debug,
+# which enables debugging via skaffold.
+# This profile is used by default when running skaffold debug.
+# debug (调试模式): 当你运行 skaffold debug 时触发。
+- name: debug
+  activation:
+  - command: debug
+  patches:
+  - op: replace
+    path: /build/artifacts/7/docker/dockerfile
+    value: Dockerfile.debug   # 把 cartservice 的 Dockerfile 换成调试版，方便你在 VS Code 里打断点
+# The "network-policies" profile is not used by default.
+# You can use it in isolation or in combination with other profiles:
+#     skaffold run -p network-policies, debug
+- name: network-policies
+  patches:
+  - op: add
+    path: /manifests/kustomize/paths/1
+    value: kustomize/components/network-policies
+---
+apiVersion: skaffold/v3
+kind: Config
+metadata:
+  name: loadgenerator
+requires:
+- configs:
+  - app   # 这个配置依赖上面的 app 配置。告诉 Skaffold 必须先部署上面的 app，再部署这个
+build:
+  platforms: ["linux/amd64", "linux/arm64"]
+  artifacts:
+  - image: loadgenerator  # 镜像名是 loadgenerator （和微服务不一样，这个是用来做压力测试的）
+    context: src/loadgenerator
+  local:
+    useDockerCLI: true
+    useBuildkit: true
+manifests:
+  rawYaml:
+  - ./kubernetes-manifests/loadgenerator.yaml  # 这个服务不走 Kustomize，直接读原生 YAML
+deploy:
+  kubectl: {}
+profiles:
+- name: gcb
+  build:
+    googleCloudBuild:
+      diskSizeGb: 300
+      machineType: N1_HIGHCPU_32
+      timeout: 4000s
